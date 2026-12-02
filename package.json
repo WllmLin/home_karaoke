@@ -1,0 +1,18 @@
+{
+  "name": "home-karaoke",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Self-hosted browser karaoke app for at home",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7",
+    "vitest": "^3.0.4"
+  }
+}
