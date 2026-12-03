@@ -1,28 +1,29 @@
 # HomeKaraoke
 
-Self-hosted karaoke tool for at home — a browser app backbone with a player,
-synced lyrics, an "Up Next" queue, and a local song library.
+Native macOS karaoke app for at home — a player, synced lyrics, an "Up Next"
+queue, and a local song library. Built with SwiftUI + AVFoundation as a Swift
+Package; no Xcode project and no third-party dependencies.
 
 ## Run it
 
-Requires [Node.js](https://nodejs.org) 18+.
+Requires macOS 14+ and a Swift toolchain (Xcode or the Command Line Tools).
 
 ```bash
-npm install
-npm run dev      # dev server → http://localhost:5173
-npm run build    # type-check + production build into dist/
-npm run preview  # serve the production build
-npm test         # unit tests (LRC parser, queue)
+swift run                # build + launch the app
+./scripts/build-app.sh   # build a double-clickable HomeKaraoke.app
+open HomeKaraoke.app
+swift test               # unit tests (LRC parser, queue, demo synth)
 ```
 
 ## What works today
 
-- **Song library** — 3 built-in demo songs (audio synthesized in the browser,
-  original demo lyrics) plus your own uploads. Search by title/artist.
-- **Uploads** — drag & drop (or "＋ Add songs") MP3/WAV/MP4 files. Drop a
+- **Song library** — 3 built-in demo songs (audio synthesized as WAV backing
+  tracks, original demo lyrics) plus your own imports. Search by title/artist.
+- **Imports** — drag & drop (or "＋ Add songs") MP3/WAV/MP4 files. Drop a
   matching `.lrc` with the same filename (e.g. `my-song.mp3` + `my-song.lrc`)
   for synced lyrics; a plain `.txt` is spread across the song as a fallback.
-  Uploads persist in IndexedDB, so they survive a refresh.
+  Imports are copied to `~/Library/Application Support/HomeKaraoke/Songs/`
+  (indexed by `library.json` alongside), so they survive a relaunch.
 - **Player** — play/pause, seek, prev/next, volume, playback speed.
 - **Synced lyrics** — active-line highlighting with auto-scroll, click a line
   to seek, a lyric-timing offset slider (±5s) for misaligned files, and a
@@ -30,44 +31,47 @@ npm test         # unit tests (LRC parser, queue)
 - **Queue** — "+ Queue" on any song; reorder (↑/↓), remove, clear. Songs
   auto-advance: queue first, then library order.
 - **Stage (TV) mode** — big current/next lyric lines for a TV or projector,
-  with fullscreen. Toggle with the button, `S`, exit with `Esc`.
-- **Shortcuts** — `Space` play/pause, `←`/`→` seek 5s, `N` next, `P` prev, `S` stage.
+  with fullscreen. Toggle with the button or `S`, exit with `Esc`.
+- **Shortcuts** — `Space` play/pause, `←`/`→` seek 5s, `N` next, `P` prev,
+  `S` stage.
 
-## Architecture (the backbone)
+## Architecture
 
 ```text
-index.html            Static page skeleton (header, library, stage, queue)
-src/main.ts           App wiring: state, rendering, event handlers
-src/types.ts          Domain types (Song, LyricLine, StoredSong…)
-src/lib/lrc.ts        LRC parser + plain-text fallback + active-line search
-src/lib/player.ts     PlayerEngine — typed events around one <audio> element
-src/lib/queue.ts      QueueManager — pure "Up Next" ordering logic
-src/lib/db.ts         IndexedDB persistence for uploaded audio + lyrics
-src/lib/demo.ts       Demo catalogue + in-browser WAV backing-track synth
-src/lib/*.test.ts     Vitest unit tests for the pure modules
+Package.swift                             SwiftPM manifest (macOS 14+, no deps)
+Sources/HomeKaraoke/HomeKaraokeApp.swift  @main app + window
+Sources/HomeKaraoke/ContentView.swift     Library / queue panes, drop, shortcuts
+Sources/HomeKaraoke/PlayerView.swift      Player pane, lyrics list, stage view
+Sources/HomeKaraoke/Models.swift          Song, LyricLine, QueueManager
+Sources/HomeKaraoke/LRCParser.swift       LRC parser + plain-text fallback
+Sources/HomeKaraoke/PlayerEngine.swift    AVPlayer wrapper (published state)
+Sources/HomeKaraoke/LibraryStore.swift    App state, imports, disk persistence
+Sources/HomeKaraoke/DemoSongs.swift       Demo catalogue + WAV backing-track synth
+Tests/HomeKaraokeTests/                   Swift Testing unit tests
+scripts/build-app.sh                      Packages the binary as HomeKaraoke.app
 ```
 
 Key design seams, so the next features slot in without a rewrite:
 
-- **`PlayerEngine` events** (`play`, `timeupdate`, `ended`, …) decouple
-  playback from the UI. A mic mixer, pitch scorer, or visualizer subscribes
-  here instead of touching the `<audio>` element.
-- **Song providers**: the library merges demo songs (`lib/demo.ts`) with
-  IndexedDB uploads (`lib/db.ts`). A future server-hosted library only needs
-  to produce `Song[]` plus an audio URL — see `resolveAudioUrl` in `main.ts`.
+- **`PlayerEngine` published state** (`isPlaying`, `currentTime`, `onEnded`, …)
+  decouples playback from the UI. A mic mixer, pitch scorer, or visualizer
+  observes this object instead of touching the `AVPlayer`.
+- **Song providers**: the library merges demo songs (`DemoSongs.swift`) with
+  disk imports (`LibraryStore.swift`). A future server-hosted library only
+  needs to produce `[Song]` plus an audio URL — see `resolveAudioURL`.
 - **Lyrics pipeline**: everything funnels through `toLyricLines()` →
-  `LyricLine[]`, so word-level timing (enhanced LRC) can extend `lib/lrc.ts`
-  without changing the renderer.
+  `[LyricLine]`, so word-level timing (enhanced LRC) can extend
+  `LRCParser.swift` without changing the renderer.
 
 ## Suggested next steps
 
-1. **Mic input + mixing** — `getUserMedia` → Web Audio graph (gain, echo,
-   reverb) mixed alongside `PlayerEngine`; add a mic volume slider.
-2. **Recording** — capture the mixed output with `MediaRecorder` and offer a
-   download/share of each performance.
+1. **Mic input + mixing** — `AVAudioEngine` input tap (gain, echo, reverb)
+   mixed alongside `PlayerEngine`; add a mic volume slider.
+2. **Recording** — capture the mixed output to a file and offer share/export
+   of each performance.
 3. **Pitch scoring** — autocorrelation pitch detection (e.g. YIN) on the mic
    stream, compared against a guide melody per lyric line.
 4. **Server library** — a small API (`GET /songs`, audio + `.lrc` URLs)
    behind the song-provider seam for a shared household catalogue.
-5. **Video/karaoke files** — render MP4 uploads in a `<video>` stage and
+5. **Video/karaoke files** — show MP4 uploads in a video stage view and
    support CDG/MP3+G or embedded lyric tracks.
