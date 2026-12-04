@@ -18,7 +18,7 @@ struct ContentView: View {
     var body: some View {
         Group {
             if store.isStageMode {
-                StageView(player: store.player)
+                StageView(player: store.player, mic: store.mic)
             } else {
                 mainLayout
             }
@@ -59,14 +59,14 @@ struct ContentView: View {
                 LibraryView(searchText: searchText)
                     .frame(width: 300)
                 Divider()
-                PlayerPaneView(player: store.player)
+                PlayerPaneView(player: store.player, mic: store.mic)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 Divider()
                 SidePanelView(isImporterPresented: $isImporterPresented, isDropTargeted: $isDropTargeted)
                     .frame(width: 300)
             }
             Divider()
-            Text("Backbone build — player, synced lyrics, queue, local library. Mic mixing, recording, and pitch scoring plug into the player events next (see README).")
+            Text("Player, synced lyrics, queue, local library, and live mic mixing (gain, echo, reverb). Recording and pitch scoring are next (see README).")
                 .font(.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8).padding(.horizontal, 12)
@@ -135,7 +135,7 @@ struct ContentView: View {
 
     // MARK: - Keyboard shortcuts & fullscreen
 
-    /// Space play/pause, ←/→ seek 5s, N next, P prev, S stage, Esc exit stage.
+    /// Space play/pause, ←/→ seek 5s, N next, P prev, S stage, M mic mute/on, Esc exit stage.
     private func installKeyMonitor() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -181,6 +181,13 @@ struct ContentView: View {
             return true
         case "s":
             store.isStageMode.toggle()
+            return true
+        case "m":
+            if store.mic.isEnabled {
+                store.mic.toggleMute()
+            } else {
+                store.mic.setEnabled(true)
+            }
             return true
         default:
             return false
@@ -348,7 +355,7 @@ struct SidePanelView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("• Uploads are saved in ~/Library/Application Support/HomeKaraoke — they survive a relaunch.")
                 Text("• No .lrc? Drop a plain .txt of lyrics and lines will be spread across the song — then fine-tune with “Lyric timing”.")
-                Text("• Shortcuts: Space play/pause · ←/→ seek 5s · N next · P prev · S stage mode · Esc exit stage")
+                Text("• Shortcuts: Space play/pause · ←/→ seek 5s · N next · P prev · S stage mode · M mic mute/on · Esc exit stage")
             }
             .font(.caption).foregroundStyle(.secondary)
         }

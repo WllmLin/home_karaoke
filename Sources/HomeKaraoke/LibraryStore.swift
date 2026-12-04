@@ -18,6 +18,8 @@ final class LibraryStore: ObservableObject {
     @Published var isStageMode = false
 
     let player = PlayerEngine()
+    /// Live mic monitor mixed alongside the backing track (see MicMixerEngine).
+    let mic = MicMixerEngine()
 
     private var history: [String] = []
     private var toastTask: Task<Void, Never>?

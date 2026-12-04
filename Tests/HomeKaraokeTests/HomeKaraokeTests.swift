@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 @testable import HomeKaraoke
@@ -107,5 +108,95 @@ import Testing
         q.clear()
         #expect(q.items.isEmpty)
         #expect(q.shiftNext() == nil)
+    }
+}
+
+@Suite struct MicMixerTests {
+    @Test func gainAndWetValuesClampToRange() {
+        #expect(MicAudioMath.clampGain(-1) == 0)
+        #expect(MicAudioMath.clampGain(0.5) == 0.5)
+        #expect(MicAudioMath.clampGain(99) == 2)
+        #expect(MicAudioMath.clampGain(.nan) == 1)
+        #expect(MicAudioMath.clampGain(.infinity) == 1)
+        #expect(MicAudioMath.clampUnit(-0.2) == 0)
+        #expect(MicAudioMath.clampUnit(1.5) == 1)
+        #expect(MicAudioMath.clampEchoDelay(0) == 0.05)
+        #expect(MicAudioMath.clampEchoDelay(9) == 0.6)
+    }
+
+    @Test func settingsClampAndMuteSilencesEffectiveGain() {
+        let loud = MicMixSettings(gain: 10, echoWet: 2, reverbWet: -1, echoDelayTime: 9)
+        #expect(loud.clamped == MicMixSettings(
+            gain: 2, echoWet: 1, reverbWet: 0, echoDelayTime: 0.6
+        ))
+        #expect(loud.effectiveGain == 2)
+        var muted = loud
+        muted.isMuted = true
+        #expect(muted.effectiveGain == 0)
+    }
+
+    @Test func gainConvertsToDecibels() {
+        #expect(abs(MicAudioMath.decibels(forGain: 1)) < 0.001)
+        #expect(abs(MicAudioMath.decibels(forGain: 2) - 6.02) < 0.01)
+        #expect(abs(MicAudioMath.decibels(forGain: 0.5) + 6.02) < 0.01)
+        #expect(MicAudioMath.decibels(forGain: 0) == -24)
+        // Out-of-range gain is clamped before conversion.
+        #expect(MicAudioMath.decibels(forGain: 100) == MicAudioMath.decibels(forGain: 2))
+    }
+
+    @Test func rmsPeakAndMeterLevels() {
+        #expect(MicAudioMath.rms(of: []) == 0)
+        #expect(MicAudioMath.rms(of: [0, 0, 0]) == 0)
+        #expect(abs(MicAudioMath.rms(of: [0.5, -0.5, 0.5, -0.5]) - 0.5) < 0.0001)
+        #expect(MicAudioMath.peak(of: [0.1, -0.9, 0.3]) == 0.9)
+        #expect(MicAudioMath.meterLevel(forRMS: 0) == 0)
+        #expect(MicAudioMath.meterLevel(forRMS: 1) == 1)
+        let quiet = MicAudioMath.meterLevel(forRMS: 0.01)
+        let medium = MicAudioMath.meterLevel(forRMS: 0.1)
+        #expect(quiet > 0 && quiet < medium && medium < 1)
+    }
+
+    @Test func permissionStatesMapFromAuthorizationStatus() {
+        #expect(MicPermissionState.from(.authorized) == .authorized)
+        #expect(MicPermissionState.from(.denied) == .denied)
+        #expect(MicPermissionState.from(.restricted) == .restricted)
+        #expect(MicPermissionState.from(.notDetermined) == .notDetermined)
+    }
+
+    @Test func inputEnumerationDoesNotCrashAndIDsAreUnique() {
+        let devices = MicDeviceEnumerator.inputDevices()
+        #expect(Set(devices.map(\.id)).count == devices.count)
+        #expect(devices.allSatisfy { !$0.name.isEmpty })
+    }
+
+    @Test @MainActor func micSettingsPersistAcrossEngineInstances() throws {
+        let suite = "HomeKaraokeTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let first = MicMixerEngine(defaults: defaults, autoRestore: false)
+        first.gain = 1.4
+        first.echoWet = 0.35
+        first.reverbWet = 0.5
+        first.echoDelayTime = 0.3
+        first.isMuted = true
+
+        let second = MicMixerEngine(defaults: defaults, autoRestore: false)
+        #expect(abs(second.gain - 1.4) < 0.0001)
+        #expect(abs(second.echoWet - 0.35) < 0.0001)
+        #expect(abs(second.reverbWet - 0.5) < 0.0001)
+        #expect(abs(second.echoDelayTime - 0.3) < 0.0001)
+        #expect(second.isMuted)
+        #expect(!second.isRunning)
+    }
+
+    @Test @MainActor func unknownSavedInputFallsBackToSystemDefault() throws {
+        let suite = "HomeKaraokeTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("no-such-device-uid", forKey: "mic.selectedInputID")
+
+        let mic = MicMixerEngine(defaults: defaults, autoRestore: false)
+        #expect(mic.selectedInputID == nil)
     }
 }

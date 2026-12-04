@@ -33,6 +33,8 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 	<string>14.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>HomeKaraoke uses your microphone so you can sing over the backing track with live echo and reverb.</string>
 </dict>
 </plist>
 PLIST

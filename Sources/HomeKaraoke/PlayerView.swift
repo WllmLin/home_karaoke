@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct PlayerPaneView: View {
     @EnvironmentObject var store: LibraryStore
     @ObservedObject var player: PlayerEngine
+    @ObservedObject var mic: MicMixerEngine
     @State private var isLyricsImporterPresented = false
 
     private static let lyricTypes: [UTType] = {
@@ -24,6 +25,8 @@ struct PlayerPaneView: View {
                     Text("Choose a demo song from the library, or add your own MP3 with “＋ Add songs”.")
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
+                    MicMixerView(mic: mic)
+                        .frame(maxWidth: 640)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding()
@@ -63,6 +66,8 @@ struct PlayerPaneView: View {
             ProgressSlider(player: player)
 
             TransportView(player: player)
+
+            MicMixerView(mic: mic)
 
             HStack(spacing: 18) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -251,6 +256,7 @@ struct StageFocusView: View {
 struct StageView: View {
     @EnvironmentObject var store: LibraryStore
     @ObservedObject var player: PlayerEngine
+    @ObservedObject var mic: MicMixerEngine
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -279,6 +285,7 @@ struct StageView: View {
                 }
                 .font(.title2)
                 .foregroundStyle(.white)
+                MicStageControlView(mic: mic)
             }
             .padding(40)
 
