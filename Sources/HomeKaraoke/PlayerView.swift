@@ -82,6 +82,10 @@ struct PlayerPaneView: View {
                         .frame(width: 140)
                 }
                 Button("Attach .lrc lyrics") { isLyricsImporterPresented = true }
+                Button("🔎 Find lyrics online") {
+                    Task { await store.findLyricsOnline(song.id) }
+                }
+                .help("Search LRCLIB (lrclib.net) for synced lyrics by title and artist")
                 Spacer()
             }
 
@@ -173,7 +177,7 @@ struct LyricsListView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 if store.lyricLines.isEmpty {
-                    Text("No lyrics yet — use “Attach .lrc lyrics” above, then sing along!")
+                    Text("No lyrics yet — try “Find lyrics online” or “Attach .lrc lyrics” above, then sing along!")
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 40)

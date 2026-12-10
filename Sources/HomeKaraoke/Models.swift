@@ -22,6 +22,10 @@ struct Song: Identifiable, Codable, Equatable {
     var demoKey: String?
     /// Uploads only: file name inside the app's Songs folder.
     var fileName: String?
+    /// Songs linked from a library folder: absolute path, played in place (not copied).
+    var filePath: String?
+
+    var isLinked: Bool { filePath != nil }
 }
 
 struct LyricLine: Equatable {

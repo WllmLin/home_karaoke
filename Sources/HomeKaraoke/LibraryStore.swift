@@ -1,9 +1,11 @@
 import AVFoundation
 import Foundation
 
-/// App state + persistence. Uploads are copied into
+/// App state + persistence. Uploaded files are copied into
 /// ~/Library/Application Support/HomeKaraoke/Songs/ with a library.json index,
-/// so they survive relaunch. Demo songs are synthesized and never stored here.
+/// so they survive relaunch. Library folders are scanned recursively and their
+/// songs are linked in place (`Song.filePath`), so big collections cost no
+/// extra disk. Demo songs are synthesized and never stored here.
 @MainActor
 final class LibraryStore: ObservableObject {
     @Published var songs: [Song] = []
@@ -16,12 +18,20 @@ final class LibraryStore: ObservableObject {
     @Published private(set) var statusIsError = false
     @Published var toastMessage: String?
     @Published var isStageMode = false
+    /// Folders whose songs are linked into the library (rescanned on launch).
+    @Published private(set) var libraryFolders: [String] = []
+    /// Progress text for long library jobs (folder scans, bulk lyric lookups).
+    @Published private(set) var libraryActivity: String?
 
     let player = PlayerEngine()
     /// Live mic monitor mixed alongside the backing track (see MicMixerEngine).
     let mic = MicMixerEngine()
 
     private var history: [String] = []
+    private var isLibraryJobRunning = false
+    private static let foldersKey = "HomeKaraoke.libraryFolders"
+    /// Linked songs the user deleted; rescans skip them.
+    private static let ignoredPathsKey = "HomeKaraoke.ignoredPaths"
     private var toastTask: Task<Void, Never>?
 
     private var supportDir: URL {
@@ -35,6 +45,7 @@ final class LibraryStore: ObservableObject {
 
     init() {
         songs = demoSongs + loadUploads()
+        libraryFolders = UserDefaults.standard.stringArray(forKey: Self.foldersKey) ?? []
 
         player.onEnded = { [weak self] in self?.playNext(fromEnded: true) }
         player.onDurationLoaded = { [weak self] seconds in
@@ -48,6 +59,10 @@ final class LibraryStore: ObservableObject {
             if self?.currentID != nil {
                 self?.setStatus("Playback error: \(message)", isError: true)
             }
+        }
+        // Pick up songs added to library folders since the last launch.
+        if !libraryFolders.isEmpty {
+            Task { await rescanFolders(announce: false) }
         }
     }
 
@@ -91,6 +106,7 @@ final class LibraryStore: ObservableObject {
             }
             return try demoAudioURL(forKey: demoKey)
         case .upload:
+            if let filePath = song.filePath { return URL(fileURLWithPath: filePath) }
             guard let fileName = song.fileName else {
                 throw NSError(
                     domain: "HomeKaraoke", code: 3,
@@ -168,18 +184,8 @@ final class LibraryStore: ObservableObject {
 
     // MARK: - Uploads
 
-    private static let audioExtensions: Set<String> = ["mp3", "wav", "ogg", "m4a", "aac", "flac", "mp4", "webm"]
-    private static let lyricExtensions: Set<String> = ["lrc", "txt"]
-
     private func baseName(_ url: URL) -> String {
         url.deletingPathExtension().lastPathComponent.lowercased()
-    }
-
-    private func prettifyTitle(_ fileName: String) -> String {
-        let base = (fileName as NSString).deletingPathExtension
-            .replacingOccurrences(of: "[_\\-]+", with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespaces)
-        return base.isEmpty ? "Untitled Song" : base.capitalized
     }
 
     private func hueFromString(_ s: String) -> Double {
@@ -194,19 +200,24 @@ final class LibraryStore: ObservableObject {
         return try? String(contentsOf: url, encoding: .utf8)
     }
 
-    private func probeDuration(_ url: URL) async -> Double? {
-        let asset = AVURLAsset(url: url)
-        if let loaded = try? await asset.load(.duration) {
-            let seconds = CMTimeGetSeconds(loaded)
-            return seconds.isFinite ? seconds : nil
-        }
-        return nil
+    private func isDirectory(_ url: URL) -> Bool {
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue
     }
 
+    /// Drop / picker entry point. Folders become linked library folders;
+    /// files are copied into the app's library.
     func importFiles(_ urls: [URL]) async {
-        let audioFiles = urls.filter { Self.audioExtensions.contains($0.pathExtension.lowercased()) }
+        let folders = urls.filter(isDirectory)
+        let files = urls.filter { !isDirectory($0) }
+        if !folders.isEmpty { await addLibraryFolders(folders) }
+        if !files.isEmpty || folders.isEmpty { await importCopiedFiles(files) }
+    }
+
+    private func importCopiedFiles(_ urls: [URL]) async {
+        let audioFiles = urls.filter { songAudioExtensions.contains($0.pathExtension.lowercased()) }
         let lyricFiles = urls.filter {
-            Self.lyricExtensions.contains($0.pathExtension.lowercased()) && !audioFiles.contains($0)
+            songLyricExtensions.contains($0.pathExtension.lowercased()) && !audioFiles.contains($0)
         }
 
         if audioFiles.isEmpty {
@@ -257,10 +268,14 @@ final class LibraryStore: ObservableObject {
                 toast("Could not save “\(file.lastPathComponent)” — disk may be full or unavailable.")
                 continue
             }
-            let duration = await probeDuration(dest)
+            let embedded = await readEmbeddedSongInfo(dest)
+            let details = resolveSongDetails(
+                fileName: file.lastPathComponent, embedded: embedded,
+                sidecarLyrics: lyricsText, fallbackArtist: "My Uploads"
+            )
             songs.append(Song(
-                id: id, title: prettifyTitle(file.lastPathComponent), artist: "My Uploads",
-                source: .upload, duration: duration, lyricsText: lyricsText,
+                id: id, title: details.title, artist: details.artist,
+                source: .upload, duration: embedded.duration, lyricsText: details.lyrics,
                 hue: hueFromString(file.lastPathComponent), demoKey: nil, fileName: destName
             ))
             added += 1
@@ -288,7 +303,12 @@ final class LibraryStore: ObservableObject {
 
     func deleteSong(_ id: String) {
         guard let song = songs.first(where: { $0.id == id }), song.source == .upload else { return }
-        if let fileName = song.fileName {
+        if let filePath = song.filePath {
+            // Linked songs stay on disk; just stop rescans from re-adding them.
+            var ignored = Set(UserDefaults.standard.stringArray(forKey: Self.ignoredPathsKey) ?? [])
+            ignored.insert(filePath)
+            UserDefaults.standard.set(Array(ignored), forKey: Self.ignoredPathsKey)
+        } else if let fileName = song.fileName {
             try? FileManager.default.removeItem(at: songsDir.appendingPathComponent(fileName))
         }
         songs.removeAll { $0.id == id }
@@ -300,6 +320,204 @@ final class LibraryStore: ObservableObject {
         }
         saveUploads()
         toast("Removed “\(song.title)” from your library.")
+    }
+
+    // MARK: - Library folders
+
+    /// Link every song under these folders (recursively) into the library.
+    func addLibraryFolders(_ urls: [URL]) async {
+        var added: [String] = []
+        for url in urls {
+            let path = url.standardizedFileURL.path
+            if !libraryFolders.contains(path) {
+                libraryFolders.append(path)
+                added.append(path)
+            }
+        }
+        UserDefaults.standard.set(libraryFolders, forKey: Self.foldersKey)
+        if added.isEmpty {
+            toast("That folder is already in your library — rescanning it.")
+        }
+        await rescanFolders(announce: true)
+    }
+
+    /// Unlink a folder and every song that came from it.
+    func removeLibraryFolder(_ path: String) {
+        libraryFolders.removeAll { $0 == path }
+        UserDefaults.standard.set(libraryFolders, forKey: Self.foldersKey)
+        let prefix = path.hasSuffix("/") ? path : path + "/"
+        // Keep songs that are also covered by another (overlapping) folder.
+        let others = libraryFolders.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
+        let removed = songs.filter { song in
+            guard let filePath = song.filePath, filePath.hasPrefix(prefix) else { return false }
+            return !others.contains { filePath.hasPrefix($0) }
+        }
+        let removedIDs = Set(removed.map(\.id))
+        songs.removeAll { removedIDs.contains($0.id) }
+        for id in removedIDs { queue.removeAll(matching: id) }
+        if let currentID, removedIDs.contains(currentID) {
+            player.pause()
+            self.currentID = nil
+            lyricLines = []
+        }
+        saveUploads()
+        toast("Removed folder and \(removed.count) linked song\(removed.count == 1 ? "" : "s").")
+    }
+
+    /// Add new songs found in library folders, attach newly added sidecar
+    /// lyrics to existing linked songs, and drop songs whose files vanished.
+    func rescanFolders(announce: Bool = true) async {
+        guard !isLibraryJobRunning else {
+            if announce { toast("Hang on — the library is already busy.") }
+            return
+        }
+        isLibraryJobRunning = true
+        defer {
+            isLibraryJobRunning = false
+            libraryActivity = nil
+        }
+        libraryActivity = "Scanning folders…"
+
+        let folders = libraryFolders.map { URL(fileURLWithPath: $0) }
+        let candidates: [SongFileCandidate] = await Task.detached(priority: .userInitiated) {
+            var seen = Set<String>()
+            return folders.flatMap(scanForSongs(in:)).filter { seen.insert($0.audio.path).inserted }
+        }.value
+
+        let ignored = Set(UserDefaults.standard.stringArray(forKey: Self.ignoredPathsKey) ?? [])
+        let foundPaths = Set(candidates.map(\.audio.path))
+        var indexByPath: [String: Int] = [:]
+        for (i, song) in songs.enumerated() {
+            if let path = song.filePath { indexByPath[path] = i }
+        }
+
+        // Existing linked songs: pick up sidecar lyrics added since last scan.
+        var lyricsAttached = 0
+        for candidate in candidates {
+            guard let i = indexByPath[candidate.audio.path], songs[i].lyricsText == nil,
+                  let lyricURL = candidate.lyrics, let text = readTextFile(lyricURL) else { continue }
+            songs[i].lyricsText = text
+            lyricsAttached += 1
+        }
+
+        // Linked songs whose file is gone (deleted/moved, or folder unmounted).
+        let folderPrefixes = libraryFolders.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
+        let missing = songs.filter { song in
+            guard let path = song.filePath else { return false }
+            let folderReachable = folderPrefixes.contains {
+                path.hasPrefix($0) && FileManager.default.fileExists(atPath: String($0.dropLast()))
+            }
+            return folderReachable && !foundPaths.contains(path) && song.id != currentID
+        }
+        if !missing.isEmpty {
+            let missingIDs = Set(missing.map(\.id))
+            songs.removeAll { missingIDs.contains($0.id) }
+            for id in missingIDs { queue.removeAll(matching: id) }
+        }
+
+        let newCandidates = candidates.filter {
+            indexByPath[$0.audio.path] == nil && !ignored.contains($0.audio.path)
+        }
+        var batch: [Song] = []
+        for (n, candidate) in newCandidates.enumerated() {
+            if n % 25 == 0 {
+                libraryActivity = "Adding songs… \(n) of \(newCandidates.count)"
+            }
+            let embedded = await readEmbeddedSongInfo(candidate.audio)
+            let details = resolveSongDetails(
+                fileName: candidate.audio.lastPathComponent, embedded: embedded,
+                sidecarLyrics: candidate.lyrics.flatMap(readTextFile), fallbackArtist: "Unknown Artist"
+            )
+            batch.append(Song(
+                id: UUID().uuidString, title: details.title, artist: details.artist,
+                source: .upload, duration: embedded.duration, lyricsText: details.lyrics,
+                hue: hueFromString(candidate.audio.lastPathComponent), demoKey: nil, fileName: nil,
+                filePath: candidate.audio.path
+            ))
+            // Publish in chunks so the library fills in without re-rendering per song.
+            if batch.count >= 100 {
+                songs.append(contentsOf: batch)
+                batch.removeAll()
+            }
+        }
+        songs.append(contentsOf: batch)
+
+        if !newCandidates.isEmpty || lyricsAttached > 0 || !missing.isEmpty {
+            saveUploads()
+        }
+        if currentID != nil { buildLyrics() }
+
+        var parts: [String] = []
+        if !newCandidates.isEmpty { parts.append("added \(newCandidates.count) song\(newCandidates.count == 1 ? "" : "s")") }
+        if lyricsAttached > 0 { parts.append("found lyrics for \(lyricsAttached)") }
+        if !missing.isEmpty { parts.append("removed \(missing.count) missing") }
+        if !parts.isEmpty {
+            toast("Library folders: " + parts.joined(separator: ", ") + ".")
+        } else if announce {
+            toast(candidates.isEmpty
+                ? "No songs found in your library folders (MP3, M4A, WAV, FLAC, MP4…)."
+                : "Library folders are up to date.")
+        }
+    }
+
+    // MARK: - Online lyrics (LRCLIB)
+
+    /// Look up synced lyrics for one song. Replaces missing or plain-text
+    /// lyrics; keeps existing synced LRC unless `force` is set.
+    @discardableResult
+    func findLyricsOnline(_ id: String, force: Bool = true, quiet: Bool = false) async -> Bool {
+        guard let song = songs.first(where: { $0.id == id }) else { return false }
+        do {
+            guard let text = try await fetchOnlineLyrics(
+                title: song.title, artist: song.artist, duration: song.duration
+            ) else {
+                if !quiet { toast("No online lyrics found for “\(song.title)”. Try fixing its title/artist.") }
+                return false
+            }
+            guard let idx = songs.firstIndex(where: { $0.id == id }) else { return false }
+            let newSynced = parseLrc(text).timed
+            // In bulk mode, never swap the user's own lyrics for unsynced text.
+            if !force, songs[idx].lyricsText != nil, !newSynced { return false }
+            songs[idx].lyricsText = text
+            if songs[idx].source == .upload { saveUploads() }
+            if currentID == id { buildLyrics() }
+            if !quiet {
+                toast(newSynced ? "Synced lyrics found for “\(song.title)” 🎶"
+                                : "Found plain lyrics for “\(song.title)” — adjust timing if needed.")
+            }
+            return true
+        } catch {
+            if !quiet { toast("Lyrics lookup failed: \(error.localizedDescription)") }
+            return false
+        }
+    }
+
+    /// Bulk lookup for every song with no lyrics (or only plain-text lyrics).
+    func findMissingLyricsOnline() async {
+        guard !isLibraryJobRunning else {
+            toast("Hang on — the library is already busy.")
+            return
+        }
+        isLibraryJobRunning = true
+        defer {
+            isLibraryJobRunning = false
+            libraryActivity = nil
+        }
+        let targets = songs.filter { song in
+            song.source == .upload && !(song.lyricsText.map { parseLrc($0).timed } ?? false)
+        }.map(\.id)
+        guard !targets.isEmpty else {
+            toast("Every song already has synced lyrics. 🎉")
+            return
+        }
+        var found = 0
+        for (n, id) in targets.enumerated() {
+            libraryActivity = "Finding lyrics… \(n + 1) of \(targets.count)"
+            if await findLyricsOnline(id, force: false, quiet: true) { found += 1 }
+            // Be polite to the free service.
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        toast("Found lyrics for \(found) of \(targets.count) song\(targets.count == 1 ? "" : "s").")
     }
 
     // MARK: - Persistence

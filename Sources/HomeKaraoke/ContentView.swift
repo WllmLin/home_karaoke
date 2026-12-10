@@ -6,11 +6,13 @@ struct ContentView: View {
     @EnvironmentObject var store: LibraryStore
     @State private var searchText = ""
     @State private var isImporterPresented = false
+    /// True when the picker was opened from "Add folder" (folders only).
+    @State private var importFoldersOnly = false
     @State private var isDropTargeted = false
     @State private var keyMonitor: Any?
 
     private static let importTypes: [UTType] = {
-        var types: [UTType] = [.audio, .movie, .mp3, .wav, .plainText]
+        var types: [UTType] = [.audio, .movie, .mp3, .wav, .plainText, .folder]
         if let lrc = UTType(filenameExtension: "lrc") { types.append(lrc) }
         return types
     }()
@@ -36,7 +38,7 @@ struct ContentView: View {
         .animation(.easeInOut(duration: 0.2), value: store.toastMessage)
         .fileImporter(
             isPresented: $isImporterPresented,
-            allowedContentTypes: Self.importTypes,
+            allowedContentTypes: importFoldersOnly ? [.folder] : Self.importTypes,
             allowsMultipleSelection: true
         ) { result in
             if case .success(let urls) = result {
@@ -66,7 +68,7 @@ struct ContentView: View {
                     .frame(width: 300)
             }
             Divider()
-            Text("Player, synced lyrics, queue, local library, and live mic mixing (gain, echo, reverb). Recording and pitch scoring are next (see README).")
+            Text("Player, synced lyrics, queue, library folders, online lyrics lookup, and live mic mixing (gain, echo, reverb). Recording and pitch scoring are next (see README).")
                 .font(.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 8).padding(.horizontal, 12)
@@ -89,8 +91,17 @@ struct ContentView: View {
                 .textFieldStyle(.roundedBorder)
                 .frame(maxWidth: 340)
             Spacer()
-            Button("＋ Add songs") { isImporterPresented = true }
-                .buttonStyle(.borderedProminent)
+            Button("＋ Add songs") {
+                importFoldersOnly = false
+                isImporterPresented = true
+            }
+            .buttonStyle(.borderedProminent)
+            .help("Copy song files (or pick folders to link) into your library")
+            Button("📁 Add folder") {
+                importFoldersOnly = true
+                isImporterPresented = true
+            }
+            .help("Link a whole music / karaoke folder — subfolders included, files stay where they are")
             Button(store.isStageMode ? "📺 Exit stage" : "📺 Stage mode") {
                 store.isStageMode.toggle()
             }
@@ -224,6 +235,21 @@ struct LibraryView: View {
             }
             .padding(.horizontal, 12).padding(.top, 12)
 
+            HStack(spacing: 6) {
+                if let activity = store.libraryActivity {
+                    ProgressView().controlSize(.small)
+                    Text(activity).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                Button("🔎 Find missing lyrics") {
+                    Task { await store.findMissingLyricsOnline() }
+                }
+                .controlSize(.small)
+                .disabled(store.libraryActivity != nil)
+                .help("Look up synced lyrics on LRCLIB (lrclib.net) for your songs without them")
+            }
+            .padding(.horizontal, 12)
+
             if visibleSongs.isEmpty {
                 Text("No songs match your search. Try another title, or add songs above.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -267,16 +293,28 @@ struct SongRowView: View {
                 Button(role: .destructive) { store.deleteSong(song.id) } label: {
                     Image(systemName: "trash")
                 }
-                .help("Delete \(song.title)")
+                .help(song.isLinked ? "Remove \(song.title) from the library (the file stays on disk)"
+                                    : "Delete \(song.title)")
             }
         }
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { store.playSong(song.id) }
+        .contextMenu {
+            Button("Play") { store.playSong(song.id) }
+            Button("Add to queue") { store.enqueue(song.id) }
+            Button("Find lyrics online") { Task { await store.findLyricsOnline(song.id) } }
+            if song.source == .upload {
+                Divider()
+                Button(song.isLinked ? "Remove from library (keeps file)" : "Delete", role: .destructive) {
+                    store.deleteSong(song.id)
+                }
+            }
+        }
         .listRowBackground(isActive ? Color.accentColor.opacity(0.15) : Color.clear)
     }
 
     private var metaText: String {
-        var parts = [song.source == .demo ? "Demo" : "Upload", song.artist]
+        var parts = [song.source == .demo ? "Demo" : (song.isLinked ? "Folder" : "Upload"), song.artist]
         if let duration = song.duration { parts.append(formatTime(duration)) }
         if song.lyricsText != nil { parts.append("♫ lyrics") }
         return parts.joined(separator: " · ")
@@ -293,10 +331,43 @@ struct SidePanelView: View {
         VStack(alignment: .leading, spacing: 16) {
             queueSection
             Divider()
+            foldersSection
+            Divider()
             uploadSection
             Spacer()
         }
         .padding(12)
+    }
+
+    private var foldersSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Library folders").font(.headline)
+                Spacer()
+                Button("↻ Rescan") { Task { await store.rescanFolders() } }
+                    .disabled(store.libraryFolders.isEmpty || store.libraryActivity != nil)
+                    .help("Pick up new songs and .lrc files added to these folders")
+            }
+            if store.libraryFolders.isEmpty {
+                Text("Link a music or karaoke folder with “📁 Add folder” (or drop a folder here). Subfolders are included and files are played in place — nothing is copied.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
+                ForEach(store.libraryFolders, id: \.self) { path in
+                    HStack(spacing: 8) {
+                        Image(systemName: "folder")
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text((path as NSString).lastPathComponent).lineLimit(1)
+                            Text((path as NSString).abbreviatingWithTildeInPath)
+                                .font(.caption).foregroundStyle(.secondary)
+                                .lineLimit(1).truncationMode(.middle)
+                        }
+                        Spacer()
+                        Button { store.removeLibraryFolder(path) } label: { Image(systemName: "xmark") }
+                            .help("Unlink this folder and its songs (files stay on disk)")
+                    }
+                }
+            }
+        }
     }
 
     private var queueSection: some View {
@@ -337,7 +408,7 @@ struct SidePanelView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Add your music").font(.headline)
             VStack(spacing: 6) {
-                Text("Drag & drop MP3 / WAV / MP4 files here").fontWeight(.semibold)
+                Text("Drag & drop MP3 / WAV / MP4 files or folders here").fontWeight(.semibold)
                 Text("Drop a matching .lrc with the same name\n(e.g. my-song.mp3 + my-song.lrc) for synced lyrics.")
                     .font(.caption).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -354,7 +425,7 @@ struct SidePanelView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("• Uploads are saved in ~/Library/Application Support/HomeKaraoke — they survive a relaunch.")
-                Text("• No .lrc? Drop a plain .txt of lyrics and lines will be spread across the song — then fine-tune with “Lyric timing”.")
+                Text("• No .lrc? Use “Find lyrics online” (right-click a song) to fetch synced lyrics from LRCLIB, or drop a plain .txt and lines will be spread across the song.")
                 Text("• Shortcuts: Space play/pause · ←/→ seek 5s · N next · P prev · S stage mode · M mic mute/on · Esc exit stage")
             }
             .font(.caption).foregroundStyle(.secondary)

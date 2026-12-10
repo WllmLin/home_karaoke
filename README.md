@@ -24,6 +24,21 @@ swift test               # unit tests (LRC parser, queue, demo synth, mic mix)
   for synced lyrics; a plain `.txt` is spread across the song as a fallback.
   Imports are copied to `~/Library/Application Support/HomeKaraoke/Songs/`
   (indexed by `library.json` alongside), so they survive a relaunch.
+- **Library folders** — "📁 Add folder" (or drop a folder) links a whole
+  music/karaoke collection: subfolders are scanned, files are played in
+  place (nothing copied), and a same-named `.lrc`/`.txt` next to each song is
+  paired automatically. Folders are rescanned on launch and with "↻ Rescan"
+  (new songs added, new `.lrc` files attached, deleted files dropped).
+  Removing a linked song or folder never deletes files on disk.
+- **Smart metadata** — title/artist come from the file's tags, else from
+  `Artist - Title` file names (track numbers and karaoke disc codes like
+  `SC8123-05 - Artist - Title` are handled). Lyrics embedded in tags
+  (ID3 USLT / iTunes) are used when there is no sidecar file.
+- **Online lyrics** — "🔎 Find lyrics online" (player pane or right-click a
+  song) fetches synced LRC lyrics from [LRCLIB](https://lrclib.net), a free
+  open lyrics database (no API key), matching on title, artist and duration.
+  "🔎 Find missing lyrics" does the whole library. Lookups only run when you
+  click; only title and artist are sent.
 - **Player** — play/pause, seek, prev/next, volume, playback speed.
 - **Mic mixing** — live microphone monitor mixed with the backing track:
   on/off + mute, input-device picker, live level meter, and mic volume
@@ -55,7 +70,9 @@ Sources/HomeKaraoke/LRCParser.swift       LRC parser + plain-text fallback
 Sources/HomeKaraoke/PlayerEngine.swift    AVPlayer wrapper (published state)
 Sources/HomeKaraoke/MicMixerEngine.swift  AVAudioEngine mic monitor: gain/echo/reverb, meter, devices
 Sources/HomeKaraoke/MicMixerView.swift    Mic panel, level meter, compact stage mic control
-Sources/HomeKaraoke/LibraryStore.swift    App state, imports, disk persistence
+Sources/HomeKaraoke/LibraryStore.swift    App state, imports, library folders, persistence
+Sources/HomeKaraoke/SongCatalog.swift     Folder scan, lyric pairing, filename/tag metadata
+Sources/HomeKaraoke/LyricsLookup.swift    LRCLIB synced-lyrics search + best-match pick
 Sources/HomeKaraoke/DemoSongs.swift       Demo catalogue + WAV backing-track synth
 Tests/HomeKaraokeTests/                   Swift Testing unit tests
 scripts/build-app.sh                      Packages the binary as HomeKaraoke.app
@@ -69,7 +86,7 @@ Key design seams, so the next features slot in without a rewrite:
   the output without either engine touching the other. A pitch scorer or
   recorder can observe/tap these two objects next.
 - **Song providers**: the library merges demo songs (`DemoSongs.swift`) with
-  disk imports (`LibraryStore.swift`). A future server-hosted library only
+  copied imports and folder-linked songs (`Song.filePath`, `LibraryStore.swift`). A future server-hosted library only
   needs to produce `[Song]` plus an audio URL — see `resolveAudioURL`.
 - **Lyrics pipeline**: everything funnels through `toLyricLines()` →
   `[LyricLine]`, so word-level timing (enhanced LRC) can extend
